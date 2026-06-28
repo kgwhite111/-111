@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>P2P 双人联机五子棋</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.5/peerjs.min.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { background-color: #f4f1ea; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; padding: 10px; }
+        .container { text-align: center; max-width: 600px; width: 100%; }
+        h1 { color: #332c22; margin-bottom: 10px; font-size: 1.5rem; }
+        h1 span { font-size: 0.9rem; color: #7c6d58; }
+        .status-panel { background-color: #fff; border-radius: 8px; padding: 12px; margin-bottom: 15px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
+        .status-panel p { font-size: 1rem; margin: 4px 0; color: #4a3e3d; }
+        .btn-group { margin-top: 8px; display: flex; justify-content: center; gap: 10px; }
+        button { background-color: #8b6d43; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; font-size: 0.9rem; transition: background 0.2s; }
+        button:hover { background-color: #6d5431; }
+        .chessboard-wrapper { width: 100%; aspect-ratio: 1 / 1; max-width: 500px; margin: 0 auto; background-color: #e6b875; border: 4px solid #b38443; border-radius: 4px; box-shadow: 0 8px 16px rgba(0,0,0,0.15); padding: 10px; }
+        #chessboard { display: grid; grid-template-columns: repeat(15, 1fr); grid-template-rows: repeat(15, 1fr); width: 100%; height: 100%; position: relative; }
+        .cell { position: relative; cursor: pointer; }
+        .cell::before { content: ""; position: absolute; top: 50%; left: 0; right: 0; height: 1px; background-color: #8b6d43; }
+        .cell::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background-color: #8b6d43; }
+        .piece { position: absolute; width: 80%; height: 80%; top: 10%; left: 10%; border-radius: 50%; z-index: 10; box-shadow: 0 2px 4px rgba(0,0,0,0.3); animation: drop 0.15s ease-out; }
+        .piece.black { background: radial-gradient(circle at 30% 30%, #444, #111); }
+        .piece.white { background: radial-gradient(circle at 30% 30%, #fff, #ddd); border: 1px solid #ccc; }
+        @keyframes drop { from { transform: scale(1.5); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+        .notice { font-size: 0.8rem; color: #888; margin-top: 15px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>P2P 联机五子棋 <span>(免服务器版)</span></h1>
+        <div class="status-panel">
+            <p id="my-role">您的身份：正在初始化...</p>
+            <p id="game-status">游戏状态：正在启动联机引擎...</p>
+            <div class="btn-group">
+                <button id="copy-btn" style="display: none;">🔗 复制邀请链接</button>
+                <button id="restart-btn" style="display: none;">🔄 请求重新开始</button>
+            </div>
+        </div>
+        <div class="chessboard-wrapper"><div id="chessboard"></div></div>
+        <p class="notice">💡 提示：电脑手机均可互联。请在 https 环境下打开链接以确保 P2P 通道正常握手。</p>
+    </div>
+
+    <script>
+        const BOARD_SIZE = 15;
+        let board = Array(BOARD_SIZE).fill().map(() => Array(BOARD_SIZE).fill(0));
+        let myPiece = null; let currentTurn = 1; let gameOver = false;
+        let peer = null; let conn = null;
+
+        const myRoleEl = document.getElementById('my-role');
+        const gameStatusEl = document.getElementById('game-status');
+        const copyBtn = document.getElementById('copy-btn');
+        const restartBtn = document.getElementById('restart-btn');
+        const chessboardEl = document.getElementById('chessboard');
+
+        function initBoardDOM() {
+            chessboardEl.innerHTML = '';
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    const cell = document.createElement('div');
+                    cell.className = 'cell';
+                    cell.addEventListener('click', () => handleCellClick(r, c));
+                    chessboardEl.appendChild(cell);
+                }
+            }
+        }
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const targetRoomId = urlParams.get('room');
+
+        if (!targetRoomId) {
+            myPiece = 1;
+            myRoleEl.textContent = "您的身份：⚫ 黑棋 (房主)";
+            gameStatusEl.textContent = "正在生成专属对战房间...";
+            peer = new Peer();
+            peer.on('open', (id) => {
+                const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${id}`;
+                gameStatusEl.textContent = "🥳 房间已建好！请复制邀请链接发给朋友。";
+                copyBtn.style.display = 'inline-block';
+                copyBtn.onclick = () => {
+                    navigator.clipboard.writeText(inviteUrl);
+                    alert('链接已复制！快发给朋友建立联机吧。');
+                };
+            });
+            peer.on('connection', (connection) => { conn = connection; setupConnection(); });
+        } else {
+            myPiece = 2;
+            myRoleEl.textContent = "您的身份：⚪ 白棋 (挑战者)";
+            gameStatusEl.textContent = "正在穿越时空连接房主...";
+            peer = new Peer();
+            peer.on('open', () => { conn = peer.connect(targetRoomId); setupConnection(); });
+        }
+
+        function setupConnection() {
+            conn.on('open', () => {
+                gameStatusEl.textContent = "✅ 联机成功！游戏开始，⚫ 黑棋先手。";
+                restartBtn.style.display = 'inline-block';
+                resetGame();
+            });
+            conn.on('data', (data) => {
+                if (data.type === 'MOVE') {
+                    placePiece(data.x, data.y, data.piece);
+                    if (!gameOver) { currentTurn = myPiece; gameStatusEl.textContent = "🟢 轮到你了！快落子。"; }
+                } else if (data.type === 'RESTART') {
+                    resetGame();
+                    gameStatusEl.textContent = "🔄 对方重开了棋局！游戏重新开始。";
+                }
+            });
+        }
+
+        function handleCellClick(x, y) {
+            if (gameOver || !conn || currentTurn !== myPiece || board[x][y] !== 0) return;
+            placePiece(x, y, myPiece);
+            conn.send({ type: 'MOVE', x: x, y: y, piece: myPiece });
+            if (!gameOver) { currentTurn = (myPiece === 1) ? 2 : 1; gameStatusEl.textContent = "⏳ 已落子，等待对手思考..."; }
+        }
+
+        function placePiece(x, y, pieceType) {
+            board[x][y] = pieceType;
+            const cell = chessboardEl.children[x * BOARD_SIZE + y];
+            const div = document.createElement('div');
+            div.className = `piece ${pieceType === 1 ? 'black' : 'white'}`;
+            cell.appendChild(div);
+            if (checkWin(x, y, pieceType)) {
+                gameOver = true;
+                gameStatusEl.textContent = pieceType === myPiece ? "🎉 太棒了，你赢了！" : "💀 胜败乃兵家常事，对方赢了！";
+            }
+        }
+
+        function checkWin(x, y, p) {
+            const dirs = [[1,0], [0,1], [1,1], [1,-1]];
+            for (let [dx, dy] of dirs) {
+                let count = 1;
+                let tx = x + dx, ty = y + dy;
+                while(tx>=0 && tx<BOARD_SIZE && ty>=0 && ty<BOARD_SIZE && board[tx][ty]===p) { count++; tx+=dx; ty+=dy; }
+                tx = x - dx; ty = y - dy;
+                while(tx>=0 && tx<BOARD_SIZE && ty>=0 && ty<BOARD_SIZE && board[tx][ty]===p) { count++; tx-=dx; ty-=dy; }
+                if (count >= 5) return true;
+            }
+            return false;
+        }
+
+        restartBtn.onclick = () => {
+            if (!conn) return;
+            resetGame();
+            conn.send({ type: 'RESTART' });
+            gameStatusEl.textContent = "🔄 你重开了游戏，轮到黑棋出手。";
+        };
+
+        function resetGame() {
+            board = Array(BOARD_SIZE).fill().map(() => Array(BOARD_SIZE).fill(0));
+            gameOver = false; currentTurn = 1; initBoardDOM();
+        }
+        initBoardDOM();
+    </script>
+</body>
+</html>
